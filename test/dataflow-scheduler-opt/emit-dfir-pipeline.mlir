@@ -60,6 +60,8 @@
 // CHECK-NEXT:   canonicalize
 // CHECK-NEXT:   loop-invariant-code-motion
 // CHECK-NEXT:   stage-coarsening
+// CHECK-NEXT:   canonicalize
+// CHECK-NEXT:   data-transfer-alignment
 // CHECK-NEXT:   reduction-dim-chunking
 // CHECK-NEXT:   split-reduction-outer-vs-simd-dims
 // CHECK-NEXT:   reduction-loop-exposure
