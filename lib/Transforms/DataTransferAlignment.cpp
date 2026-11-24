@@ -408,7 +408,7 @@ bool isTargetLoop(mlir::scf::ForOp loop, int64_t size, mlir::Value tile) {
 }
 
 /// Outermost target loops inside `pipeline` (not descending into nested
-/// pipelines), or the nearest enclosing target loop if there are none.
+/// pipelines).
 llvm::SmallVector<mlir::scf::ForOp> collectTargetLoops(
     mlir::ktdf::PipelineOp pipeline, int64_t size, mlir::Value tile) {
   llvm::SmallVector<mlir::scf::ForOp> loops;
@@ -424,45 +424,77 @@ llvm::SmallVector<mlir::scf::ForOp> collectTargetLoops(
     loops.push_back(loop);
     return mlir::WalkResult::skip();
   });
-  if (!loops.empty()) {
-    return loops;
-  }
-
-  for (mlir::Operation* cursor = pipeline->getParentOp(); cursor;
-       cursor = cursor->getParentOp()) {
-    auto loop = mlir::dyn_cast<mlir::scf::ForOp>(cursor);
-    if (loop && isTargetLoop(loop, size, tile)) {
-      return {loop};
-    }
-  }
   return loops;
 }
 
-/// Replaces the symbolic reserve_size tile placeholder of a derive_size bound
-/// with the constant `factor`.
-void fixReserveSize(mlir::scf::ForOp loop, int64_t factor,
-                    mlir::OpBuilder& builder) {
-  auto derive =
-      loop.getUpperBound().getDefiningOp<mlir::ktdf::TilingDeriveSizeOp>();
-  if (!derive || derive.getTileSizes().empty()) {
-    return;
-  }
-  auto reserve_op = derive.getTileSizes()
-                        .back()
-                        .getDefiningOp<mlir::ktdf::TilingReserveSizeOp>();
+/// Constrains the symbolic tile size `tile` of the contiguous dim so that tile
+/// selection only picks multiples of `factor`: min_value = max(old, factor),
+/// divisibility = lcm(old, factor). The tile is left symbolic. Every
+/// `ceildivui` loop driven by `tile` (the reserve_size may be shared) must
+/// tile a constant total divisible by `factor`, otherwise tile selection
+/// could not satisfy the constraint.
+mlir::LogicalResult constrainReserveSize(mlir::Value tile, int64_t factor,
+                                         mlir::OpBuilder& builder) {
+  auto reserve_op = tile.getDefiningOp<mlir::ktdf::TilingReserveSizeOp>();
   if (!reserve_op) {
-    return;
+    return mlir::emitError(tile.getLoc())
+           << PASS_NAME
+           ": tile size of the contiguous dimension must be a "
+           "ktdf.tiling.reserve_size";
   }
-  builder.setInsertionPoint(reserve_op);
-  auto cst_tile = mlir::arith::ConstantIndexOp::create(
-      builder, reserve_op.getLoc(), factor);
-  reserve_op.replaceAllUsesWith(cst_tile.getResult());
-  reserve_op.erase();
+  for (mlir::Operation* user : tile.getUsers()) {
+    auto ceildiv = mlir::dyn_cast<mlir::arith::CeilDivUIOp>(user);
+    if (!ceildiv || ceildiv.getRhs() != tile) {
+      continue;
+    }
+    std::optional<int64_t> total = mlir::getConstantIntValue(ceildiv.getLhs());
+    if (!total || *total % factor != 0) {
+      return ceildiv->emitError()
+             << PASS_NAME
+             ": tiled loop total is not a constant divisible by alignment "
+             "factor "
+             << factor;
+    }
+  }
+  reserve_op.setMinValueAttr(builder.getIndexAttr(
+      std::max<int64_t>(reserve_op.getMinValueInt(), factor)));
+  reserve_op.setDivisibilityAttr(builder.getIndexAttr(
+      std::lcm<int64_t>(reserve_op.getDivisibilityInt(), factor)));
+  return mlir::success();
 }
 
-/// Divides the trip count of `loop` by `factor`, pinning its tile to `factor`.
+/// Rescales the point-loop stride of every linearize_index driven by `iv` to
+/// `stride`: one iteration now covers `stride` elements.
+void rescaleLinearizedIndex(mlir::Value iv, mlir::Value stride,
+                            mlir::OpBuilder& builder) {
+  llvm::SmallVector<mlir::ktdf::TilingLinearizeIndexOp> linearized;
+  for (mlir::Operation* user : iv.getUsers()) {
+    if (auto lin = mlir::dyn_cast<mlir::ktdf::TilingLinearizeIndexOp>(user)) {
+      linearized.push_back(lin);
+    }
+  }
+  for (mlir::ktdf::TilingLinearizeIndexOp lin : linearized) {
+    llvm::SmallVector<mlir::Value> ivs(lin.getIvs());
+    llvm::SmallVector<mlir::Value> strides(lin.getStrides());
+    for (auto [idx, value] : llvm::enumerate(ivs)) {
+      if (value == iv) {
+        strides[idx] = stride;
+      }
+    }
+    builder.setInsertionPoint(lin);
+    auto new_lin = mlir::ktdf::TilingLinearizeIndexOp::create(
+        builder, lin.getLoc(), ivs, strides);
+    lin.replaceAllUsesWith(new_lin.getResult());
+    lin.erase();
+  }
+}
+
+/// Divides the trip count of `loop` by `factor`: each iteration now moves a
+/// block of `factor` elements. A loop tiled by the symbolic `tile` keeps its
+/// derive_size bound, which is divided by `factor`, and its point stride in
+/// linearize_index becomes `factor`. An untiled loop gets a constant bound.
 mlir::LogicalResult shrinkLoop(mlir::scf::ForOp loop, int64_t factor,
-                               mlir::OpBuilder& builder) {
+                               mlir::Value tile, mlir::OpBuilder& builder) {
   // Ensure constant trip count is divisible by the alignment factor.
   std::optional<int64_t> total = constantTotalSize(loop);
   if (!total || *total % factor != 0) {
@@ -472,20 +504,31 @@ mlir::LogicalResult shrinkLoop(mlir::scf::ForOp loop, int64_t factor,
            << factor;
   }
 
-  // Pin any symbolic reserve tile size to factor, then divide upper bound.
-  fixReserveSize(loop, factor, builder);
   builder.setInsertionPoint(loop);
-  loop.setUpperBound(mlir::arith::ConstantIndexOp::create(
-      builder, loop.getLoc(), *total / factor));
+  if (!tile) {
+    loop.setUpperBound(mlir::arith::ConstantIndexOp::create(
+        builder, loop.getLoc(), *total / factor));
+    return mlir::success();
+  }
+
+  // Exact: tile % factor == 0 and total % factor == 0, so every full and
+  // partial derive_size result is a multiple of factor.
+  mlir::Value c_factor =
+      mlir::arith::ConstantIndexOp::create(builder, loop.getLoc(), factor);
+  loop.setUpperBound(mlir::arith::DivUIOp::create(
+      builder, loop.getLoc(), loop.getUpperBound(), c_factor));
+  rescaleLinearizedIndex(loop.getInductionVar(), c_factor, builder);
   return mlir::success();
 }
 
 /// Widens the alloc behind `val` by `factor` on the contiguous dim, trading
-/// the outermost (loop) dim for it. Allocs outside `pipeline` are left alone.
+/// the tile dim of that loop for it. With a symbolic `tile` the dynamic size
+/// that is `tile` becomes tile / factor; untiled allocs shrink their outermost
+/// static dim. Allocs outside `pipeline` are left alone.
 mlir::LogicalResult widenStagingAlloc(mlir::Value val,
                                       mlir::ktdf::PipelineOp pipeline,
                                       llvm::ArrayRef<int64_t> perm,
-                                      int64_t factor,
+                                      int64_t factor, mlir::Value tile,
                                       mlir::OpBuilder& builder) {
   // Resolve backing alloc and ensure it belongs to this pipeline.
   auto pop = mlir::dyn_cast_or_null<mlir::ktdf::PrivateOp>(val.getDefiningOp());
@@ -512,24 +555,27 @@ mlir::LogicalResult widenStagingAlloc(mlir::Value val,
     return alloc.emitError(PASS_NAME ": cannot widen staging buffer ") << type;
   }
 
-  // Trade the outermost loop dimension for the contiguous dimension.
+  // Trade the loop dimension for the contiguous dimension.
   builder.setInsertionPoint(alloc);
-  if (dynamic_sizes.empty()) {
+  if (tile) {
+    // The staging buffer holds tile/factor blocks. Match the tile by SSA
+    // identity, not by value.
+    auto* size = llvm::find(dynamic_sizes, tile);
+    if (size == dynamic_sizes.end()) {
+      return alloc.emitError(PASS_NAME
+                             ": no dynamic size of the staging buffer is "
+                             "the contiguous dimension tile size");
+    }
+    mlir::Value c_factor =
+        mlir::arith::ConstantIndexOp::create(builder, alloc.getLoc(), factor);
+    *size = mlir::arith::DivUIOp::create(builder, alloc.getLoc(), tile,
+                                         c_factor);
+  } else {
     if (shape[0] % factor != 0) {
       return alloc.emitError(PASS_NAME ": outermost dimension (")
              << shape[0] << ") is not divisible by alignment factor " << factor;
     }
     shape[0] /= factor;
-  } else {
-    // The loop tile was pinned to `factor`; that dynamic size collapses to 1.
-    for (mlir::Value& size : llvm::reverse(dynamic_sizes)) {
-      auto cst = size.getDefiningOp<mlir::arith::ConstantIndexOp>();
-      if (!cst || cst.value() != factor) {
-        continue;
-      }
-      size = mlir::arith::ConstantIndexOp::create(builder, alloc.getLoc(), 1);
-      break;
-    }
   }
   shape[dim] *= factor;
 
@@ -712,21 +758,25 @@ void scalarizeTransfer(mlir::ktdf::DataTransferOp op,
   rewriteTransfer(op, src, dst, mode, builder);
 }
 
-/// Wraps `pipeline` in two nested scf.for loops over [0, bound) so each
-/// element of the widened block is addressed by the returned {row, col} IVs.
+/// Wraps `pipeline` in two nested scf.for loops so each element of the widened
+/// block is addressed by the returned {row, col} IVs. `col` indexes the
+/// widened (contiguous) dim and runs over [0, col_bound); `row` indexes the
+/// other dim and runs over [0, row_bound).
 std::pair<mlir::Value, mlir::Value> wrapInElementLoops(
-    mlir::ktdf::PipelineOp pipeline, int64_t bound, mlir::OpBuilder& builder) {
-  // Create nested row and column loops over [0, bound) around the pipeline.
+    mlir::ktdf::PipelineOp pipeline, int64_t row_bound, int64_t col_bound,
+    mlir::OpBuilder& builder) {
   mlir::Location loc = pipeline.getLoc();
   builder.setInsertionPoint(pipeline);
   mlir::Value zero = mlir::arith::ConstantIndexOp::create(builder, loc, 0);
   mlir::Value one = mlir::arith::ConstantIndexOp::create(builder, loc, 1);
-  mlir::Value c_bound =
-      mlir::arith::ConstantIndexOp::create(builder, loc, bound);
+  mlir::Value c_row =
+      mlir::arith::ConstantIndexOp::create(builder, loc, row_bound);
+  mlir::Value c_col =
+      mlir::arith::ConstantIndexOp::create(builder, loc, col_bound);
 
-  auto row_loop = mlir::scf::ForOp::create(builder, loc, zero, c_bound, one);
+  auto row_loop = mlir::scf::ForOp::create(builder, loc, zero, c_row, one);
   builder.setInsertionPoint(row_loop.getBody()->getTerminator());
-  auto col_loop = mlir::scf::ForOp::create(builder, loc, zero, c_bound, one);
+  auto col_loop = mlir::scf::ForOp::create(builder, loc, zero, c_col, one);
   pipeline->moveBefore(col_loop.getBody()->getTerminator());
   return {row_loop.getInductionVar(), col_loop.getInductionVar()};
 }
@@ -755,26 +805,14 @@ llvm::SetVector<mlir::Value> collectStagingBuffers(
 /// Aligns and legalizes a single transfer chain.
 mlir::LogicalResult alignTransferChain(
     mlir::ktdf::PipelineOp pipeline, const TransferChain& chain,
-    llvm::ArrayRef<int64_t> perm, int64_t factor, int64_t dim,
-    int64_t innermost_size,
+    llvm::ArrayRef<int64_t> perm, int64_t factor, mlir::Value tile,
     const mlir::ktdf_arch::ResourceKinds& resource_kinds,
     const scheduler::arch_view::MemoryTree& memory_tree,
     ElementLoopMap& element_loops, mlir::OpBuilder& builder) {
-  // Shrink the loops walking `dim` (for input chains).
-  if (chain.is_input) {
-    mlir::Value tile = tileSizeOfDim(chain.hops.front(), dim);
-    for (mlir::scf::ForOp loop :
-         collectTargetLoops(pipeline, innermost_size, tile)) {
-      if (mlir::failed(shrinkLoop(loop, factor, builder))) {
-        return mlir::failure();
-      }
-    }
-  }
-
   // Widen the staging buffers of this chain.
   for (mlir::Value buffer : collectStagingBuffers(chain, memory_tree)) {
-    if (mlir::failed(
-            widenStagingAlloc(buffer, pipeline, perm, factor, builder))) {
+    if (mlir::failed(widenStagingAlloc(buffer, pipeline, perm, factor, tile,
+                                       builder))) {
       return mlir::failure();
     }
   }
@@ -791,10 +829,21 @@ mlir::LogicalResult alignTransferChain(
     if (nested == pipeline) {
       continue;
     }
-    // Wrap nested pipeline once in element loops.
+    // Wrap nested pipeline once in element loops: col spans the widened dim,
+    // row spans the staging buffer's innermost (other) dim.
     auto [it, first_use] = element_loops.try_emplace(nested.getOperation());
     if (first_use) {
-      it->second = wrapInElementLoops(nested, innermost_size, builder);
+      mlir::Value memref = transfer.isSourceMemRef()
+                               ? transfer.getSource()
+                               : transfer.getDestination();
+      int64_t row_bound =
+          mlir::cast<mlir::MemRefType>(memref.getType()).getShape().back();
+      if (mlir::ShapedType::isDynamic(row_bound)) {
+        return transfer->emitError()
+               << PASS_NAME ": staging buffer innermost dimension must be "
+                            "static";
+      }
+      it->second = wrapInElementLoops(nested, row_bound, factor, builder);
     }
     scalarizeTransfer(transfer, perm, chain.needsStrideSwap(), it->second,
                       memory_tree, builder);
@@ -854,12 +903,32 @@ mlir::LogicalResult alignTransferChains(
     return mlir::success();
   }
 
+  // Constrain the symbolic tile of the contiguous dim so tile selection picks
+  // a multiple of `factor`, then make each point loop move whole blocks. Only
+  // loops inside the pipeline are rewritten.
+  mlir::Value tile = tileSizeOfDim(first, dim);
+  if (tile && mlir::failed(constrainReserveSize(tile, factor, builder))) {
+    return mlir::failure();
+  }
+  llvm::SmallVector<mlir::scf::ForOp> target_loops =
+      collectTargetLoops(pipeline, innermost_size, tile);
+  if (target_loops.empty()) {
+    return pipeline->emitError()
+           << PASS_NAME ": no loop inside the pipeline walks the contiguous "
+                        "dimension";
+  }
+  for (mlir::scf::ForOp loop : target_loops) {
+    if (mlir::failed(shrinkLoop(loop, factor, tile, builder))) {
+      return mlir::failure();
+    }
+  }
+
   // Align each transfer chain one at a time.
   ElementLoopMap element_loops;
   for (const TransferChain& chain : chains) {
-    if (mlir::failed(alignTransferChain(pipeline, chain, perm, factor, dim,
-                                        innermost_size, resource_kinds,
-                                        memory_tree, element_loops, builder))) {
+    if (mlir::failed(alignTransferChain(pipeline, chain, perm, factor, tile,
+                                        resource_kinds, memory_tree,
+                                        element_loops, builder))) {
       return mlir::failure();
     }
   }
