@@ -771,8 +771,11 @@ std::pair<mlir::Value, mlir::Value> wrapInElementLoops(
   mlir::Value one = mlir::arith::ConstantIndexOp::create(builder, loc, 1);
   mlir::Value c_row =
       mlir::arith::ConstantIndexOp::create(builder, loc, row_bound);
+  // Share one constant when the block is square.
   mlir::Value c_col =
-      mlir::arith::ConstantIndexOp::create(builder, loc, col_bound);
+      col_bound == row_bound
+          ? c_row
+          : mlir::arith::ConstantIndexOp::create(builder, loc, col_bound);
 
   auto row_loop = mlir::scf::ForOp::create(builder, loc, zero, c_row, one);
   builder.setInsertionPoint(row_loop.getBody()->getTerminator());

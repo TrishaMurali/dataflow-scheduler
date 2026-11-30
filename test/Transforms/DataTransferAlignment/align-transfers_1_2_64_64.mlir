@@ -32,42 +32,46 @@
 // CHECK:               %[[MEMORY_SPACE_CAST_0:.*]] = memref.memory_space_cast %[[CONSTRUCT_MEMORY_VIEW_0]] : memref<1x2x64x64xf16, strided<[8192, 4096, 64, 1], offset: ?>> to memref<1x2x64x64xf16, strided<[8192, 4096, 64, 1], offset: ?>, "DDR">
 // CHECK:               %[[MEMORY_SPACE_CAST_1:.*]] = memref.memory_space_cast %[[CONSTRUCT_MEMORY_VIEW_1]] : memref<1x2x64x64xf16> to memref<1x2x64x64xf16, "DDR">
 // CHECK:               %[[TILING_0:.*]] = ktdf.tiling.reserve_size {divisibility = 1 : index, min_value = 1 : index} : index
-// CHECK:               %[[CONSTANT_4:.*]] = arith.constant 64 : index
+// CHECK:               %[[TILING_1:.*]] = ktdf.tiling.reserve_size {divisibility = 64 : index, min_value = 64 : index} : index
 // CHECK:               %[[CEILDIVUI_0:.*]] = arith.ceildivui %[[CONSTANT_1]], %[[TILING_0]] : index
 // CHECK:               scf.for %[[VAL_4:.*]] = %[[CONSTANT_0]] to %[[CEILDIVUI_0]] step %[[CONSTANT_2]] {
-// CHECK:                 %[[CEILDIVUI_1:.*]] = arith.ceildivui %[[CONSTANT_3]], %[[CONSTANT_4]] : index
-// CHECK:                 %[[TILING_1:.*]] = ktdf.tiling.derive_size {{\[}}%[[VAL_4]] : %[[TILING_0]]], total_size = %[[CONSTANT_1]] : index
+// CHECK:                 %[[CEILDIVUI_1:.*]] = arith.ceildivui %[[CONSTANT_3]], %[[TILING_1]] : index
+// CHECK:                 %[[TILING_2:.*]] = ktdf.tiling.derive_size {{\[}}%[[VAL_4]] : %[[TILING_0]]], total_size = %[[CONSTANT_1]] : index
 // CHECK:                 scf.for %[[VAL_5:.*]] = %[[CONSTANT_0]] to %[[CEILDIVUI_1]] step %[[CONSTANT_2]] {
-// CHECK:                   %[[TILING_2:.*]] = ktdf.tiling.derive_size {{\[}}%[[VAL_5]] : %[[CONSTANT_4]]], total_size = %[[CONSTANT_3]] : index
+// CHECK:                   %[[TILING_3:.*]] = ktdf.tiling.derive_size {{\[}}%[[VAL_5]] : %[[TILING_1]]], total_size = %[[CONSTANT_3]] : index
 // CHECK:                   ktdf.pipeline {
 // CHECK:                     %[[PRIVATE_0:.*]]:4 = ktdf.private -> (memref<?x?x1x1x64x64xf16, "L1">, memref<?x?x1x1x64x64xf16, "L1">, !ktdf.token, !ktdf.token) {
-// CHECK:                       %[[CONSTANT_5:.*]] = arith.constant 1 : index
-// CHECK:                       %[[ALLOC_0:.*]] = memref.alloc(%[[TILING_0]], %[[CONSTANT_5]]) : memref<?x?x1x1x64x64xf16, "L1">
-// CHECK:                       %[[CONSTANT_6:.*]] = arith.constant 1 : index
-// CHECK:                       %[[ALLOC_1:.*]] = memref.alloc(%[[TILING_0]], %[[CONSTANT_6]]) : memref<?x?x1x1x64x64xf16, "L1">
+// CHECK:                       %[[CONSTANT_4:.*]] = arith.constant 64 : index
+// CHECK:                       %[[DIVUI_0:.*]] = arith.divui %[[TILING_1]], %[[CONSTANT_4]] : index
+// CHECK:                       %[[ALLOC_0:.*]] = memref.alloc(%[[TILING_0]], %[[DIVUI_0]]) : memref<?x?x1x1x64x64xf16, "L1">
+// CHECK:                       %[[CONSTANT_5:.*]] = arith.constant 64 : index
+// CHECK:                       %[[DIVUI_1:.*]] = arith.divui %[[TILING_1]], %[[CONSTANT_5]] : index
+// CHECK:                       %[[ALLOC_1:.*]] = memref.alloc(%[[TILING_0]], %[[DIVUI_1]]) : memref<?x?x1x1x64x64xf16, "L1">
 // CHECK:                       %[[CREATE_TOKEN_0:.*]] = ktdf.create_token : !ktdf.token
 // CHECK:                       %[[CREATE_TOKEN_1:.*]] = ktdf.create_token : !ktdf.token
 // CHECK:                       ktdf.private_yield %[[ALLOC_0]], %[[ALLOC_1]], %[[CREATE_TOKEN_0]], %[[CREATE_TOKEN_1]] : memref<?x?x1x1x64x64xf16, "L1">, memref<?x?x1x1x64x64xf16, "L1">, !ktdf.token, !ktdf.token
 // CHECK:                     }
 // CHECK:                     ktdf.stage depends_in(none) depends_out(%[[VAL_6:.*]]#2) {
-// CHECK:                       scf.for %[[VAL_7:.*]] = %[[CONSTANT_0]] to %[[TILING_1]] step %[[CONSTANT_2]] {
-// CHECK:                         %[[TILING_3:.*]] = ktdf.tiling.linearize_index {{\[}}%[[VAL_4]] : %[[TILING_0]]], {{\[}}%[[VAL_7]] : %[[CONSTANT_2]]] : index
-// CHECK:                         %[[CONSTANT_7:.*]] = arith.constant 1 : index
-// CHECK:                         scf.for %[[VAL_8:.*]] = %[[CONSTANT_0]] to %[[CONSTANT_7]] step %[[CONSTANT_2]] {
-// CHECK:                           %[[TILING_4:.*]] = ktdf.tiling.linearize_index {{\[}}%[[VAL_5]] : %[[CONSTANT_4]]], {{\[}}%[[VAL_8]] : %[[CONSTANT_2]]] : index
-// CHECK:                           ktdf.data_transfer from %[[MEMORY_SPACE_CAST_0]]{{\[}}%[[CONSTANT_0]], %[[TILING_3]], %[[CONSTANT_0]] * 64, %[[TILING_4]]] size [1, 1, 64, 64] to %[[VAL_6]]#0{{\[}}%[[VAL_7]], %[[VAL_8]], 0, 0, 0, 0] size [1, 1, 1, 1, 64, 64] {dataflow_scheduler.throttle = 64 : i64} : memref<1x2x64x64xf16, strided<[8192, 4096, 64, 1], offset: ?>, "DDR">, memref<?x?x1x1x64x64xf16, "L1">
+// CHECK:                       scf.for %[[VAL_7:.*]] = %[[CONSTANT_0]] to %[[TILING_2]] step %[[CONSTANT_2]] {
+// CHECK:                         %[[TILING_4:.*]] = ktdf.tiling.linearize_index {{\[}}%[[VAL_4]] : %[[TILING_0]]], {{\[}}%[[VAL_7]] : %[[CONSTANT_2]]] : index
+// CHECK:                         %[[CONSTANT_6:.*]] = arith.constant 64 : index
+// CHECK:                         %[[DIVUI_2:.*]] = arith.divui %[[TILING_3]], %[[CONSTANT_6]] : index
+// CHECK:                         scf.for %[[VAL_8:.*]] = %[[CONSTANT_0]] to %[[DIVUI_2]] step %[[CONSTANT_2]] {
+// CHECK:                           %[[TILING_5:.*]] = ktdf.tiling.linearize_index {{\[}}%[[VAL_5]] : %[[TILING_1]]], {{\[}}%[[VAL_8]] : %[[CONSTANT_6]]] : index
+// CHECK:                           ktdf.data_transfer from %[[MEMORY_SPACE_CAST_0]]{{\[}}%[[CONSTANT_0]], %[[TILING_4]], %[[CONSTANT_0]] * 64, %[[TILING_5]]] size [1, 1, 64, 64] to %[[VAL_6]]#0{{\[}}%[[VAL_7]], %[[VAL_8]], 0, 0, 0, 0] size [1, 1, 1, 1, 64, 64] {dataflow_scheduler.throttle = 64 : i64} : memref<1x2x64x64xf16, strided<[8192, 4096, 64, 1], offset: ?>, "DDR">, memref<?x?x1x1x64x64xf16, "L1">
 // CHECK:                         } {loop_type = #ktdf.loop_type<parallel_loop>}
 // CHECK:                       } {loop_type = #ktdf.loop_type<parallel_loop>}
 // CHECK:                     } {applicable_units = ["MNILU"]}
 // CHECK:                     ktdf.stage depends_in(%[[VAL_9:.*]]#2) depends_out(%[[VAL_9]]#3) {
-// CHECK:                       scf.for %[[VAL_10:.*]] = %[[CONSTANT_0]] to %[[TILING_1]] step %[[CONSTANT_2]] {
-// CHECK:                         %[[CONSTANT_8:.*]] = arith.constant 1 : index
-// CHECK:                         scf.for %[[VAL_11:.*]] = %[[CONSTANT_0]] to %[[CONSTANT_8]] step %[[CONSTANT_2]] {
-// CHECK:                           %[[CONSTANT_9:.*]] = arith.constant 0 : index
-// CHECK:                           %[[CONSTANT_10:.*]] = arith.constant 1 : index
-// CHECK:                           %[[CONSTANT_11:.*]] = arith.constant 64 : index
-// CHECK:                           scf.for %[[VAL_12:.*]] = %[[CONSTANT_9]] to %[[CONSTANT_11]] step %[[CONSTANT_10]] {
-// CHECK:                             scf.for %[[VAL_13:.*]] = %[[CONSTANT_9]] to %[[CONSTANT_11]] step %[[CONSTANT_10]] {
+// CHECK:                       scf.for %[[VAL_10:.*]] = %[[CONSTANT_0]] to %[[TILING_2]] step %[[CONSTANT_2]] {
+// CHECK:                         %[[CONSTANT_7:.*]] = arith.constant 64 : index
+// CHECK:                         %[[DIVUI_3:.*]] = arith.divui %[[TILING_3]], %[[CONSTANT_7]] : index
+// CHECK:                         scf.for %[[VAL_11:.*]] = %[[CONSTANT_0]] to %[[DIVUI_3]] step %[[CONSTANT_2]] {
+// CHECK:                           %[[CONSTANT_8:.*]] = arith.constant 0 : index
+// CHECK:                           %[[CONSTANT_9:.*]] = arith.constant 1 : index
+// CHECK:                           %[[CONSTANT_10:.*]] = arith.constant 64 : index
+// CHECK:                           scf.for %[[VAL_12:.*]] = %[[CONSTANT_8]] to %[[CONSTANT_10]] step %[[CONSTANT_9]] {
+// CHECK:                             scf.for %[[VAL_13:.*]] = %[[CONSTANT_8]] to %[[CONSTANT_10]] step %[[CONSTANT_9]] {
 // CHECK:                               ktdf.pipeline {
 // CHECK:                                 %[[PRIVATE_1:.*]]:4 = ktdf.private -> (!ktdf.fifo.slot<"L1LU" -> "SFU", 64xf16>, !ktdf.fifo.slot<"SFU" -> "L1SU", 64xf16>, !ktdf.token, !ktdf.token) {
 // CHECK:                                   %[[FIFO_0:.*]] = ktdf.fifo.allocate() -> !ktdf.fifo.slot<"L1LU" -> "SFU", 64xf16>
@@ -77,16 +81,16 @@
 // CHECK:                                   ktdf.private_yield %[[FIFO_0]], %[[FIFO_1]], %[[CREATE_TOKEN_2]], %[[CREATE_TOKEN_3]] : !ktdf.fifo.slot<"L1LU" -> "SFU", 64xf16>, !ktdf.fifo.slot<"SFU" -> "L1SU", 64xf16>, !ktdf.token, !ktdf.token
 // CHECK:                                 }
 // CHECK:                                 ktdf.stage depends_in(none) depends_out(%[[VAL_14:.*]]#2) {
-// CHECK:                                   %[[CONSTANT_12:.*]] = arith.constant 0 : index
-// CHECK:                                   ktdf.data_transfer from %[[VAL_9]]#0{{\[}}%[[VAL_10]], %[[VAL_11]], %[[CONSTANT_12]], %[[CONSTANT_12]], %[[VAL_13]], %[[VAL_12]]] size [1, 1, 1, 1, 1, 1] to %[[VAL_14]]#0 size [64] {transfer_mode = #ktdf.transfer_mode<splat>} : memref<?x?x1x1x64x64xf16, "L1">, !ktdf.fifo.slot<"L1LU" -> "SFU", 64xf16>
+// CHECK:                                   %[[CONSTANT_11:.*]] = arith.constant 0 : index
+// CHECK:                                   ktdf.data_transfer from %[[VAL_9]]#0{{\[}}%[[VAL_10]], %[[VAL_11]], %[[CONSTANT_11]], %[[CONSTANT_11]], %[[VAL_13]], %[[VAL_12]]] size [1, 1, 1, 1, 1, 1] to %[[VAL_14]]#0 size [64] {transfer_mode = #ktdf.transfer_mode<splat>} : memref<?x?x1x1x64x64xf16, "L1">, !ktdf.fifo.slot<"L1LU" -> "SFU", 64xf16>
 // CHECK:                                 } {applicable_units = ["L1LU"]}
 // CHECK:                                 ktdf.stage depends_in(%[[VAL_15:.*]]#2) depends_out(%[[VAL_15]]#3) {
 // CHECK:                                   %[[READ_FROM_FIFO_0:.*]] = ktdf.read_from_fifo %[[VAL_15]]#0 : <"L1LU" -> "SFU", 64xf16> -> tensor<1x1x1x64xf16>
 // CHECK:                                   ktdf.write_to_fifo %[[READ_FROM_FIFO_0]], %[[VAL_15]]#1 : tensor<1x1x1x64xf16>, <"SFU" -> "L1SU", 64xf16>
 // CHECK:                                 } {applicable_units = ["SFU"]}
 // CHECK:                                 ktdf.stage depends_in(%[[VAL_16:.*]]#3) depends_out(none) {
-// CHECK:                                   %[[CONSTANT_13:.*]] = arith.constant 0 : index
-// CHECK:                                   ktdf.data_transfer from %[[VAL_16]]#1 size [64] to %[[VAL_9]]#1{{\[}}%[[VAL_10]], %[[VAL_11]], %[[CONSTANT_13]], %[[CONSTANT_13]], %[[VAL_12]], %[[VAL_13]]] size [1, 1, 1, 1, 1, 1] {transfer_mode = #ktdf.transfer_mode<extract>} : !ktdf.fifo.slot<"SFU" -> "L1SU", 64xf16>, memref<?x?x1x1x64x64xf16, "L1">
+// CHECK:                                   %[[CONSTANT_12:.*]] = arith.constant 0 : index
+// CHECK:                                   ktdf.data_transfer from %[[VAL_16]]#1 size [64] to %[[VAL_9]]#1{{\[}}%[[VAL_10]], %[[VAL_11]], %[[CONSTANT_12]], %[[CONSTANT_12]], %[[VAL_12]], %[[VAL_13]]] size [1, 1, 1, 1, 1, 1] {transfer_mode = #ktdf.transfer_mode<extract>} : !ktdf.fifo.slot<"SFU" -> "L1SU", 64xf16>, memref<?x?x1x1x64x64xf16, "L1">
 // CHECK:                                 } {applicable_units = ["L1SU"]}
 // CHECK:                               }
 // CHECK:                             }
@@ -95,12 +99,13 @@
 // CHECK:                       } {loop_type = #ktdf.loop_type<parallel_loop>}
 // CHECK:                     } {applicable_units = ["L1LU", "SFU", "L1SU"]}
 // CHECK:                     ktdf.stage depends_in(%[[VAL_17:.*]]#3) depends_out(none) {
-// CHECK:                       scf.for %[[VAL_18:.*]] = %[[CONSTANT_0]] to %[[TILING_1]] step %[[CONSTANT_2]] {
-// CHECK:                         %[[TILING_5:.*]] = ktdf.tiling.linearize_index {{\[}}%[[VAL_4]] : %[[TILING_0]]], {{\[}}%[[VAL_18]] : %[[CONSTANT_2]]] : index
-// CHECK:                         %[[CONSTANT_14:.*]] = arith.constant 1 : index
-// CHECK:                         scf.for %[[VAL_19:.*]] = %[[CONSTANT_0]] to %[[CONSTANT_14]] step %[[CONSTANT_2]] {
-// CHECK:                           %[[TILING_6:.*]] = ktdf.tiling.linearize_index {{\[}}%[[VAL_5]] : %[[CONSTANT_4]]], {{\[}}%[[VAL_19]] : %[[CONSTANT_2]]] : index
-// CHECK:                           ktdf.data_transfer from %[[VAL_17]]#1{{\[}}%[[VAL_18]], %[[VAL_19]], 0, 0, 0, 0] size [1, 1, 1, 1, 64, 64] to %[[MEMORY_SPACE_CAST_1]]{{\[}}%[[CONSTANT_0]], %[[TILING_5]], %[[TILING_6]], %[[CONSTANT_0]] * 64] size [1, 1, 64, 64] {dataflow_scheduler.throttle = 64 : i64} : memref<?x?x1x1x64x64xf16, "L1">, memref<1x2x64x64xf16, "DDR">
+// CHECK:                       scf.for %[[VAL_18:.*]] = %[[CONSTANT_0]] to %[[TILING_2]] step %[[CONSTANT_2]] {
+// CHECK:                         %[[TILING_6:.*]] = ktdf.tiling.linearize_index {{\[}}%[[VAL_4]] : %[[TILING_0]]], {{\[}}%[[VAL_18]] : %[[CONSTANT_2]]] : index
+// CHECK:                         %[[CONSTANT_13:.*]] = arith.constant 64 : index
+// CHECK:                         %[[DIVUI_4:.*]] = arith.divui %[[TILING_3]], %[[CONSTANT_13]] : index
+// CHECK:                         scf.for %[[VAL_19:.*]] = %[[CONSTANT_0]] to %[[DIVUI_4]] step %[[CONSTANT_2]] {
+// CHECK:                           %[[TILING_7:.*]] = ktdf.tiling.linearize_index {{\[}}%[[VAL_5]] : %[[TILING_1]]], {{\[}}%[[VAL_19]] : %[[CONSTANT_13]]] : index
+// CHECK:                           ktdf.data_transfer from %[[VAL_17]]#1{{\[}}%[[VAL_18]], %[[VAL_19]], 0, 0, 0, 0] size [1, 1, 1, 1, 64, 64] to %[[MEMORY_SPACE_CAST_1]]{{\[}}%[[CONSTANT_0]], %[[TILING_6]], %[[TILING_7]], %[[CONSTANT_0]] * 64] size [1, 1, 64, 64] {dataflow_scheduler.throttle = 64 : i64} : memref<?x?x1x1x64x64xf16, "L1">, memref<1x2x64x64xf16, "DDR">
 // CHECK:                         } {loop_type = #ktdf.loop_type<parallel_loop>}
 // CHECK:                       } {loop_type = #ktdf.loop_type<parallel_loop>}
 // CHECK:                     } {applicable_units = ["MNISU"]}
