@@ -1,4 +1,4 @@
-// RUN: dataflow-scheduler-opt --data-transfer-alignment %s | FileCheck %s
+// RUN: dataflow-scheduler-opt --non-contiguous-transfers-legalization %s | FileCheck %s
 
 // Transfer chains anchored at ct_local (L1) memrefs instead of global ones.
 // Both the strided input view and the row-major output view live in per-core

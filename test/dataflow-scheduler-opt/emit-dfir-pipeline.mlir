@@ -60,7 +60,7 @@
 // CHECK-NEXT:   loop-invariant-code-motion
 // CHECK-NEXT:   stage-coarsening
 // CHECK-NEXT:   canonicalize
-// CHECK-NEXT:   data-transfer-alignment
+// CHECK-NEXT:   non-contiguous-transfers-legalization
 // CHECK-NEXT:   splat-legalization
 // CHECK-NEXT:   reduction-dim-chunking
 // CHECK-NEXT:   split-reduction-outer-vs-simd-dims

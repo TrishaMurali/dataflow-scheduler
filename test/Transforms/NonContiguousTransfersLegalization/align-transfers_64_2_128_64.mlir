@@ -1,4 +1,4 @@
-// RUN: dataflow-scheduler-opt --data-transfer-alignment -verify-diagnostics %s
+// RUN: dataflow-scheduler-opt --non-contiguous-transfers-legalization -verify-diagnostics %s
 
 // The stride-1 dim (logical dim 0) is tiled by a loop that sits outside the
 // pipeline; no loop inside the pipeline walks it. The pass only rewrites loops
@@ -40,7 +40,7 @@ module {
             %10 = ktdf.tiling.derive_size [%arg4 : %4], total_size = %c128 : index
             scf.for %arg5 = %c0 to %7 step %c1 {
               %11 = ktdf.tiling.linearize_index [%arg2 : %2], [%arg5 : %c1] : index
-              // expected-error@+1 {{data-transfer-alignment: no loop inside the pipeline walks the contiguous dimension}}
+              // expected-error@+1 {{non-contiguous-transfers-legalization: no loop inside the pipeline walks the contiguous dimension}}
               ktdf.pipeline {
                 %12:4 = ktdf.private -> (memref<?x?x1x1x1x64xf16, "L1">, memref<?x?x1x1x1x64xf16, "L1">, !ktdf.token, !ktdf.token) {
                   %alloc = memref.alloc(%3, %4) : memref<?x?x1x1x1x64xf16, "L1">

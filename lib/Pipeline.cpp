@@ -104,11 +104,12 @@ void scheduler::buildSchedulerOptimizationPipeline(
   pm.addPass(mlir::createCanonicalizerPass());
   pm.addPass(mlir::createLoopInvariantCodeMotionPass());
   pm.addPass(mlir::ktdf::createStageCoarseningPass());
-  // Canonicalize before data-transfer-alignment to fold trivial arith ops
+  // Canonicalize before non-contiguous-transfers-legalization to fold trivial
+  // arith ops
   pm.addPass(mlir::createCanonicalizerPass());
-  pm.addPass(createDataTransferAlignmentPass());
-  // Data transfer alignment emits the splat and extract transfers that need
-  // legalizing, alongside any that path expansion placed.
+  pm.addPass(createNonContiguousTransfersLegalizationPass());
+  // Non-contiguous transfers legalization emits the splat and extract
+  // transfers that need legalizing, alongside any that path expansion placed.
   pm.addPass(createSplatLegalizationPass());
   pm.addPass(mlir::ktdf::createReductionDimChunkingPass());
   pm.addPass(mlir::ktdf::createSplitReductionOuterVsSimdDimsPass());

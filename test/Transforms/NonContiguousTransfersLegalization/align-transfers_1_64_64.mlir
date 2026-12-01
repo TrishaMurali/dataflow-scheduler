@@ -1,4 +1,4 @@
-// RUN: dataflow-scheduler-opt --data-transfer-alignment %s | FileCheck %s
+// RUN: dataflow-scheduler-opt --non-contiguous-transfers-legalization %s | FileCheck %s
 
 // CHECK-LABEL: func.func @local_schedule_0() attributes {grid = [1]} {
 // CHECK-NEXT:    %[[C0:.*]] = arith.constant 0 : index

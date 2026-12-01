@@ -1,4 +1,4 @@
-// RUN: dataflow-scheduler-opt --data-transfer-alignment -verify-diagnostics %s
+// RUN: dataflow-scheduler-opt --non-contiguous-transfers-legalization -verify-diagnostics %s
 
 // The contiguous-dim tile (extent 64, so B = 64) is shared with a second
 // tiled loop whose total (100) is not a multiple of B. Tile selection could
@@ -30,7 +30,7 @@ module {
       %2 = ktdf.tiling.reserve_size {divisibility = 1 : index, min_value = 1 : index} : index
       %3 = ktdf.tiling.reserve_size {divisibility = 1 : index, min_value = 1 : index} : index
       %c100 = arith.constant 100 : index
-      // expected-error@+1 {{data-transfer-alignment: tiled loop total is not a constant divisible by alignment factor 64}}
+      // expected-error@+1 {{non-contiguous-transfers-legalization: tiled loop total is not a constant divisible by alignment factor 64}}
       %bad = arith.ceildivui %c100, %3 : index
       %4 = arith.ceildivui %c2, %2 : index
       scf.for %arg2 = %c0 to %4 step %c1 {

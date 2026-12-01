@@ -1,4 +1,4 @@
-// RUN: dataflow-scheduler-opt --data-transfer-alignment --tile-size-selection --canonicalize %s | FileCheck %s
+// RUN: dataflow-scheduler-opt --non-contiguous-transfers-legalization --tile-size-selection --canonicalize %s | FileCheck %s
 
 // The pass leaves the contiguous-dim tile symbolic with min_value = 64 and
 // divisibility = 64. Tile selection must then pick 64, and after

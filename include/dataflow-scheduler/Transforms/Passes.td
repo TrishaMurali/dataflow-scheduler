@@ -883,7 +883,7 @@ def SimplifyLinalgPass : Pass<"simplify-linalg", "mlir::func::FuncOp"> {
   ];
 }
 
-def DataTransferAlignmentPass : Pass<"data-transfer-alignment", "mlir::ModuleOp"> {
+def NonContiguousTransfersLegalizationPass : Pass<"non-contiguous-transfers-legalization", "mlir::ModuleOp"> {
   let summary = "Legalize non-contiguous ktdf.data_transfer ops";
   let description = [{
     Legalizes non-contiguous (transposed) accesses in ktdf.data_transfer chains
@@ -893,7 +893,7 @@ def DataTransferAlignmentPass : Pass<"data-transfer-alignment", "mlir::ModuleOp"
 
     Must run after stage-coarsening + canonicalize and before double-buffering.
   }];
-  let constructor = "::scheduler::createDataTransferAlignmentPass()";
+  let constructor = "::scheduler::createNonContiguousTransfersLegalizationPass()";
 }
 
 #endif // DATAFLOW_SCHEDULER_TRANSFORMS_PASSES_TD

@@ -16,11 +16,13 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// DataTransferAlignment: Align ktdf.data_transfer ops to hardware requirements.
+// NonContiguousTransfersLegalization: Legalize non-contiguous
+// ktdf.data_transfer ops.
 //
-// Reads word size and access alignment constraints from the ktdf_arch.device
-// spec and rewrites any transfers that violate those constraints, resizing
-// staging buffers and transfer shapes until all transfers are legal.
+// Reads word size and access granularity constraints from the ktdf_arch.device
+// spec and legalizes transposed/strided accesses that violate those
+// constraints, resizing staging buffers and transfer shapes until all
+// transfers are legal.
 //
 // Ordering: After stage-coarsening + canonicalize. Before double-buffering.
 //
@@ -57,11 +59,11 @@
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/Pass/Pass.h"
 
-#define PASS_NAME "data-transfer-alignment"
+#define PASS_NAME "non-contiguous-transfers-legalization"
 #define DEBUG_TYPE PASS_NAME
 
 namespace scheduler {
-#define GEN_PASS_DEF_DATATRANSFERALIGNMENTPASS
+#define GEN_PASS_DEF_NONCONTIGUOUSTRANSFERSLEGALIZATIONPASS
 #include "dataflow-scheduler/Transforms/Passes.h.inc"
 }  // namespace scheduler
 
@@ -178,7 +180,8 @@ llvm::SmallVector<T> applyPermutation(llvm::ArrayRef<int64_t> perm,
 }
 
 /// Dim of a rank-`rank` operand that holds the contiguous logical dim
-/// (`perm.back()`) of the strided input driving the pipeline's alignment.
+/// (`perm.back()`) of the strided input that defines the pipeline's
+/// legalization.
 /// Staging buffers carry extra leading loop dims.
 int64_t widenedDim(llvm::ArrayRef<int64_t> perm, int64_t rank) {
   return rank - static_cast<int64_t>(perm.size()) + perm.back();
@@ -437,8 +440,7 @@ mlir::LogicalResult constrainReserveSize(mlir::Value tile, int64_t factor,
                                          mlir::OpBuilder& builder) {
   auto reserve_op = tile.getDefiningOp<mlir::ktdf::TilingReserveSizeOp>();
   if (!reserve_op) {
-    return mlir::emitError(tile.getLoc())
-           << PASS_NAME
+    return mlir::emitError(tile.getLoc()) << PASS_NAME
            ": tile size of the contiguous dimension must be a "
            "ktdf.tiling.reserve_size";
   }
@@ -449,11 +451,9 @@ mlir::LogicalResult constrainReserveSize(mlir::Value tile, int64_t factor,
     }
     std::optional<int64_t> total = mlir::getConstantIntValue(ceildiv.getLhs());
     if (!total || *total % factor != 0) {
-      return ceildiv->emitError()
-             << PASS_NAME
+      return ceildiv->emitError() << PASS_NAME
              ": tiled loop total is not a constant divisible by alignment "
-             "factor "
-             << factor;
+             "factor " << factor;
     }
   }
   reserve_op.setMinValueAttr(builder.getIndexAttr(
@@ -568,8 +568,8 @@ mlir::LogicalResult widenStagingAlloc(mlir::Value val,
     }
     mlir::Value c_factor =
         mlir::arith::ConstantIndexOp::create(builder, alloc.getLoc(), factor);
-    *size = mlir::arith::DivUIOp::create(builder, alloc.getLoc(), tile,
-                                         c_factor);
+    *size =
+        mlir::arith::DivUIOp::create(builder, alloc.getLoc(), tile, c_factor);
   } else {
     if (shape[0] % factor != 0) {
       return alloc.emitError(PASS_NAME ": outermost dimension (")
@@ -805,8 +805,8 @@ llvm::SetVector<mlir::Value> collectStagingBuffers(
   return staging_buffers;
 }
 
-/// Aligns and legalizes a single transfer chain.
-mlir::LogicalResult alignTransferChain(
+/// Legalizes a single transfer chain.
+mlir::LogicalResult legalizeTransferChain(
     mlir::ktdf::PipelineOp pipeline, const TransferChain& chain,
     llvm::ArrayRef<int64_t> perm, int64_t factor, mlir::Value tile,
     const mlir::ktdf_arch::ResourceKinds& resource_kinds,
@@ -814,8 +814,8 @@ mlir::LogicalResult alignTransferChain(
     ElementLoopMap& element_loops, mlir::OpBuilder& builder) {
   // Widen the staging buffers of this chain.
   for (mlir::Value buffer : collectStagingBuffers(chain, memory_tree)) {
-    if (mlir::failed(widenStagingAlloc(buffer, pipeline, perm, factor, tile,
-                                       builder))) {
+    if (mlir::failed(
+            widenStagingAlloc(buffer, pipeline, perm, factor, tile, builder))) {
       return mlir::failure();
     }
   }
@@ -842,9 +842,9 @@ mlir::LogicalResult alignTransferChain(
       int64_t row_bound =
           mlir::cast<mlir::MemRefType>(memref.getType()).getShape().back();
       if (mlir::ShapedType::isDynamic(row_bound)) {
-        return transfer->emitError()
-               << PASS_NAME ": staging buffer innermost dimension must be "
-                            "static";
+        return transfer->emitError() << PASS_NAME
+               ": staging buffer innermost dimension must be "
+               "static";
       }
       it->second = wrapInElementLoops(nested, row_bound, factor, builder);
     }
@@ -859,14 +859,14 @@ mlir::LogicalResult alignTransferChain(
   return mlir::success();
 }
 
-/// Legalizes all global transfer chains of `pipeline` by aligning each chain
+/// Legalizes all global transfer chains of `pipeline` by legalizing each chain
 /// one at a time.
-mlir::LogicalResult alignTransferChains(
+mlir::LogicalResult legalizeTransferChains(
     mlir::ktdf::PipelineOp pipeline, llvm::ArrayRef<TransferChain> chains,
     const mlir::ktdf_arch::ResourceKinds& resource_kinds,
     const scheduler::arch_view::MemoryTree& memory_tree,
     mlir::OpBuilder& builder) {
-  // The first strided input defines the alignment. If every global is
+  // The first strided input defines the legalization. If every global is
   // already in memory order there is nothing to do.
   const TransferChain* strided = llvm::find_if(
       chains,
@@ -916,9 +916,9 @@ mlir::LogicalResult alignTransferChains(
   llvm::SmallVector<mlir::scf::ForOp> target_loops =
       collectTargetLoops(pipeline, innermost_size, tile);
   if (target_loops.empty()) {
-    return pipeline->emitError()
-           << PASS_NAME ": no loop inside the pipeline walks the contiguous "
-                        "dimension";
+    return pipeline->emitError() << PASS_NAME
+           ": no loop inside the pipeline walks the contiguous "
+           "dimension";
   }
   for (mlir::scf::ForOp loop : target_loops) {
     if (mlir::failed(shrinkLoop(loop, factor, tile, builder))) {
@@ -926,21 +926,21 @@ mlir::LogicalResult alignTransferChains(
     }
   }
 
-  // Align each transfer chain one at a time.
+  // Legalize each transfer chain one at a time.
   ElementLoopMap element_loops;
   for (const TransferChain& chain : chains) {
-    if (mlir::failed(alignTransferChain(pipeline, chain, perm, factor, tile,
-                                        resource_kinds, memory_tree,
-                                        element_loops, builder))) {
+    if (mlir::failed(legalizeTransferChain(pipeline, chain, perm, factor, tile,
+                                           resource_kinds, memory_tree,
+                                           element_loops, builder))) {
       return mlir::failure();
     }
   }
   return mlir::success();
 }
 
-struct DataTransferAlignmentPass
-    : public scheduler::impl::DataTransferAlignmentPassBase<
-          DataTransferAlignmentPass> {
+struct NonContiguousTransfersLegalizationPass
+    : public scheduler::impl::NonContiguousTransfersLegalizationPassBase<
+          NonContiguousTransfersLegalizationPass> {
   void runOnOperation() override {
     LDBG(1) << "========= " PASS_NAME " =========";
 
@@ -966,12 +966,12 @@ struct DataTransferAlignmentPass
           return mlir::WalkResult::skip();
         });
 
-    // Align and legalize transfers for each pipeline.
+    // Legalize transfers for each pipeline.
     mlir::OpBuilder builder(getOperation()->getContext());
     for (mlir::ktdf::PipelineOp pipeline : pipelines) {
       auto chains = collectTransferChains(pipeline, memory_tree);
-      if (mlir::failed(alignTransferChains(pipeline, chains, resource_kinds,
-                                           memory_tree, builder))) {
+      if (mlir::failed(legalizeTransferChains(pipeline, chains, resource_kinds,
+                                              memory_tree, builder))) {
         signalPassFailure();
         return;
       }
@@ -981,6 +981,7 @@ struct DataTransferAlignmentPass
 
 }  // namespace
 
-std::unique_ptr<mlir::Pass> scheduler::createDataTransferAlignmentPass() {
-  return std::make_unique<DataTransferAlignmentPass>();
+std::unique_ptr<mlir::Pass>
+scheduler::createNonContiguousTransfersLegalizationPass() {
+  return std::make_unique<NonContiguousTransfersLegalizationPass>();
 }
